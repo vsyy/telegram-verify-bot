@@ -2,6 +2,9 @@
   "name": "telegram-verify-bot",
   "main": "worker.js",
   "compatibility_date": "2026-09-19",
-  // Keep KV `lan` and secrets (`BOT_TOKEN`, `BOT_SECRET`, `ADMIN_UID`) configured in Cloudflare Dashboard
-  "keep_vars": true
+  // keep_vars only preserves plain-text vars; KV bindings are dropped on deploy unless declared here.
+  "keep_vars": true,
+  "kv_namespaces": [
+    { "binding": "lan", "id": "f687ec49403e405485c966ae3ad12658" }
+  ]
 }
