@@ -157,6 +157,23 @@ async function autoBlockUser(chatId, reason, message) {
   });
 }
 
+function formatBlockTime(ms) {
+  if (!ms) return '未知';
+  try {
+    const parts = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: TIMEZONE,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+      hour12: false
+    }).formatToParts(new Date(ms));
+    const m = {};
+    parts.forEach(p => { if (p.type !== 'literal') m[p.type] = p.value; });
+    return `${m.year}-${m.month}-${m.day} ${m.hour}:${m.minute}:${m.second}`;
+  } catch {
+    return new Date(ms).toISOString();
+  }
+}
+
 async function getTelegramUserTag(uid) {
   try {
     const res = await requestTelegram('getChat', null, { chat_id: uid });
@@ -432,7 +449,7 @@ async function handleGuestMessage(message) {
         const u = message.from || {};
         const tag = u.username ? `@${u.username}` : (u.first_name || '');
         if (tag) {
-          await lan.put('blockinfo-' + chatId, JSON.stringify({ tag, reason: '被屏蔽后再次发言', at: Date.now() }));
+          await lan.put('blockinfo-' + chatId, JSON.stringify({ tag, reason: '被屏蔽后再次发言', at: 0, backfilledAt: Date.now() }));
         }
       }
       return;
@@ -577,6 +594,9 @@ async function handleBlock(message) {
   if (guestChatId === ADMIN_UID) return sendMessage({ chat_id: ADMIN_UID, text: '不能屏蔽自己' });
   await lan.put('isblocked-' + guestChatId, 'true');
   await lan.delete('verified-v2-' + guestChatId);
+  const user = message.reply_to_message?.from || {};
+  const tag = user.username ? `@${user.username}` : (user.first_name || (await getTelegramUserTag(guestChatId)) || '未知用户');
+  await lan.put('blockinfo-' + guestChatId, JSON.stringify({ tag, reason: '管理员手动屏蔽', at: Date.now() }));
   return sendMessage({ chat_id: ADMIN_UID, text: `✅ UID: ${guestChatId} 屏蔽成功` });
 }
 
@@ -607,21 +627,28 @@ async function handleListBlocked(message) {
   for (const id of ids) {
     let tag = '';
     let reason = '';
+    let at = 0;
+    let backfilledAt = 0;
     const raw = await lan.get('blockinfo-' + id);
     if (raw) {
       try {
         const info = JSON.parse(raw);
         if (info.tag) tag = info.tag;
         if (info.reason) reason = info.reason;
+        if (info.at) at = info.at;
+        if (info.backfilledAt) backfilledAt = info.backfilledAt;
       } catch {}
     }
     if (!tag) {
       tag = await getTelegramUserTag(id);
       if (tag) {
-        await lan.put('blockinfo-' + id, JSON.stringify({ tag, reason: reason || '历史拉黑', at: Date.now() }));
+        await lan.put('blockinfo-' + id, JSON.stringify({ tag, reason: reason || '历史拉黑', at: at || Date.now(), backfilledAt: Date.now() }));
       }
     }
-    const desc = tag ? `${tag}${reason ? ' — ' + reason : ''}` : '暂无资料（对方再次发消息会自动补记）';
+    const timeLabel = at
+      ? `拉黑时间 ${formatBlockTime(at)}`
+      : (backfilledAt ? `拉黑时间未记录（旧版，资料补记于 ${formatBlockTime(backfilledAt)}）` : '拉黑时间未记录（旧版）');
+    const desc = `${tag || '名字未知'}${reason ? ' | ' + reason : ''} | ${timeLabel}`;
     lines.push(`${id}  ${desc}`);
   }
   return sendMessage({
