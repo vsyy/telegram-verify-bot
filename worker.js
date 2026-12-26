@@ -157,6 +157,19 @@ async function autoBlockUser(chatId, reason, message) {
   });
 }
 
+async function getTelegramUserTag(uid) {
+  try {
+    const res = await requestTelegram('getChat', null, { chat_id: uid });
+    if (res && res.ok && res.result) {
+      const r = res.result;
+      const name = [r.first_name, r.last_name].filter(Boolean).join(' ');
+      const uname = r.username ? `@${r.username}` : '';
+      return [uname, name].filter(Boolean).join(' / ');
+    }
+  } catch {}
+  return '';
+}
+
 function apiUrl(methodName, params = null) {
   const query = params ? '?' + new URLSearchParams(params).toString() : '';
   return `https://api.telegram.org/bot${TOKEN}/${methodName}${query}`;
@@ -413,8 +426,15 @@ async function handleGuestMessage(message) {
       return;
     }
 
-    // 2. 已屏蔽用户静默丢弃
+    // 2. 已屏蔽用户静默丢弃；如缺用户名资料则顺手补记，方便管理员识别
     if ((await lan.get('isblocked-' + chatId)) === 'true') {
+      if (!(await lan.get('blockinfo-' + chatId))) {
+        const u = message.from || {};
+        const tag = u.username ? `@${u.username}` : (u.first_name || '');
+        if (tag) {
+          await lan.put('blockinfo-' + chatId, JSON.stringify({ tag, reason: '被屏蔽后再次发言', at: Date.now() }));
+        }
+      }
       return;
     }
 
@@ -586,14 +606,23 @@ async function handleListBlocked(message) {
   const lines = [];
   for (const id of ids) {
     let tag = '';
+    let reason = '';
     const raw = await lan.get('blockinfo-' + id);
     if (raw) {
       try {
         const info = JSON.parse(raw);
-        if (info.tag) tag = ` (${info.tag}${info.reason ? ' - ' + info.reason : ''})`;
+        if (info.tag) tag = info.tag;
+        if (info.reason) reason = info.reason;
       } catch {}
     }
-    lines.push(`${id}${tag}`);
+    if (!tag) {
+      tag = await getTelegramUserTag(id);
+      if (tag) {
+        await lan.put('blockinfo-' + id, JSON.stringify({ tag, reason: reason || '历史拉黑', at: Date.now() }));
+      }
+    }
+    const desc = tag ? `${tag}${reason ? ' — ' + reason : ''}` : '暂无资料（对方再次发消息会自动补记）';
+    lines.push(`${id}  ${desc}`);
   }
   return sendMessage({
     chat_id: ADMIN_UID,
