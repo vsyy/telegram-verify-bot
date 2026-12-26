@@ -150,6 +150,7 @@ async function autoBlockUser(chatId, reason, message) {
 
   const user = message?.from || {};
   const tag = user.username ? `@${user.username}` : (user.first_name || '未知用户');
+  await lan.put('blockinfo-' + chatId, JSON.stringify({ tag, reason, at: Date.now() }));
   return sendMessage({
     chat_id: ADMIN_UID,
     text: `🚫 已自动拦截并拉黑广告号\nUID: ${chatId} (${tag})\n原因: ${reason}\n如需解封可发送: /unblock ${chatId}`
@@ -207,6 +208,17 @@ async function isWhitelisted(userId) {
   return (await lan.get('whitelist-' + userId.toString())) === 'true';
 }
 
+async function listKvKeys(prefix) {
+  const names = [];
+  let cursor;
+  do {
+    const res = await lan.list({ prefix, ...(cursor ? { cursor } : {}) });
+    for (const k of res.keys || []) names.push(k.name);
+    cursor = res.list_complete ? null : res.cursor;
+  } while (cursor);
+  return names;
+}
+
 async function onMessage(message) {
   const text = message.text || '';
 
@@ -226,6 +238,8 @@ async function onMessage(message) {
     if (/^\/block(?:\s+(\d+))?$/.test(text)) return handleBlock(message);
     if (/^\/unblock(?:\s+(\d+))?$/.test(text)) return handleUnBlock(message);
     if (/^\/checkblock(?:\s+(\d+))?$/.test(text)) return checkBlock(message);
+    if (/^\/listblock$/.test(text)) return handleListBlocked(message);
+    if (/^\/listverified$/.test(text)) return handleListVerified(message);
     if (/^\/reverify(?:\s+(\d+))?$/.test(text)) return handleReverify(message);
 
     if (!message?.reply_to_message?.chat) {
@@ -235,6 +249,8 @@ async function onMessage(message) {
               '/block [UID] - 屏蔽用户\n' +
               '/unblock [UID] - 解除屏蔽\n' +
               '/checkblock [UID] - 检查屏蔽状态\n' +
+              '/listblock - 列出被屏蔽用户\n' +
+              '/listverified - 列出已验证用户\n' +
               '/reverify [UID] - 强制用户重新答题验证\n' +
               '/addwhite [UID] - 添加到白名单\n' +
               '/removewhite [UID] - 从白名单移除\n' +
@@ -344,11 +360,18 @@ async function onCallbackQuery(callbackQuery) {
         await lan.delete('verify-v2-' + userId);
         await lan.delete('verify-attempts-v2-' + userId);
         await lan.put('isblocked-' + userId, 'true');
+        const user = callbackQuery.from || {};
+        const tag = user.username ? `@${user.username}` : (user.first_name || '未知用户');
+        await lan.put('blockinfo-' + userId, JSON.stringify({ tag, reason: '验证失败次数过多', at: Date.now() }));
         await requestTelegram('editMessageText', makeReqBody({
           chat_id: userId,
           message_id: messageId,
-          text: '❌ 验证失败次数过多，已屏蔽'
+          text: `❌ 验证失败次数过多，已屏蔽\nUID: ${userId}`
         }));
+        await sendMessage({
+          chat_id: ADMIN_UID,
+          text: `🚫 用户验证失败次数过多，已自动拉黑\nUID: ${userId} (${tag})\n原因: 答题错误达到 ${MAX_VERIFY_ATTEMPTS} 次\n如需解封可发送: /unblock ${userId}`
+        });
       } else {
         await lan.put('verify-attempts-v2-' + userId, attempts.toString(), { expirationTtl: VERIFICATION_TTL });
         await requestTelegram('answerCallbackQuery', makeReqBody({
@@ -539,19 +562,58 @@ async function handleBlock(message) {
 
 async function handleReverify(message) {
   const guestChatId = await getTargetUserId(message);
-  if (!guestChatId) return sendMessage({ chat_id: ADMIN_UID, text: '❌ 用法: /reverify <UID> 或回复转发消息' });
+  if (!guestChatId) return handleListVerified(message);
   await lan.delete('verified-v2-' + guestChatId);
+  await lan.delete('verified-' + guestChatId);
   await lan.delete('verify-v2-' + guestChatId);
   await lan.delete('verify-attempts-v2-' + guestChatId);
   await lan.delete('isblocked-' + guestChatId);
+  await lan.delete('blockinfo-' + guestChatId);
   return sendMessage({ chat_id: ADMIN_UID, text: `🔄 已重置 UID: ${guestChatId} 的验证状态，下次发消息将重新答题` });
 }
 
 async function handleUnBlock(message) {
   const guestChatId = await getTargetUserId(message);
-  if (!guestChatId) return sendMessage({ chat_id: ADMIN_UID, text: '❌ 用法: /unblock <UID> 或回复转发消息' });
+  if (!guestChatId) return handleListBlocked(message);
   await lan.delete('isblocked-' + guestChatId);
+  await lan.delete('blockinfo-' + guestChatId);
   return sendMessage({ chat_id: ADMIN_UID, text: `✅ UID: ${guestChatId} 解除屏蔽成功` });
+}
+
+async function handleListBlocked(message) {
+  const ids = (await listKvKeys('isblocked-')).map(k => k.slice('isblocked-'.length));
+  if (ids.length === 0) return sendMessage({ chat_id: ADMIN_UID, text: '📋 当前没有被屏蔽用户' });
+  const lines = [];
+  for (const id of ids) {
+    let tag = '';
+    const raw = await lan.get('blockinfo-' + id);
+    if (raw) {
+      try {
+        const info = JSON.parse(raw);
+        if (info.tag) tag = ` (${info.tag}${info.reason ? ' - ' + info.reason : ''})`;
+      } catch {}
+    }
+    lines.push(`${id}${tag}`);
+  }
+  return sendMessage({
+    chat_id: ADMIN_UID,
+    text: `🚫 被屏蔽用户列表 (共 ${ids.length} 个):\n${lines.join('\n')}\n\n解封: /unblock <UID>\n重置验证并解封: /reverify <UID>`
+  });
+}
+
+async function handleListVerified(message) {
+  const allVerified = await listKvKeys('verified-');
+  const v2ids = allVerified.filter(k => k.startsWith('verified-v2-')).map(k => k.slice('verified-v2-'.length));
+  const legacyIds = allVerified.filter(k => !k.startsWith('verified-v2-')).map(k => k.slice('verified-'.length));
+  if (v2ids.length === 0 && legacyIds.length === 0) {
+    return sendMessage({ chat_id: ADMIN_UID, text: '📋 当前没有已验证用户' });
+  }
+  let text = `✅ 已验证用户列表 (共 ${v2ids.length} 个):\n${v2ids.join('\n') || '无'}`;
+  if (legacyIds.length > 0) {
+    text += `\n\n旧版已验证(新版需重验):\n${legacyIds.join('\n')}`;
+  }
+  text += '\n\n重置重答: /reverify <UID>';
+  return sendMessage({ chat_id: ADMIN_UID, text });
 }
 
 async function checkBlock(message) {
