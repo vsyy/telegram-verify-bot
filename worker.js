@@ -51,26 +51,52 @@ function generateMathProblem() {
     if (part.type !== 'literal') timeObj[part.type] = part.value;
   });
 
-  const timeDigits = timeObj.hour + timeObj.minute;
-  let pos1 = Math.floor(Math.random() * timeDigits.length);
-  let pos2 = Math.floor(Math.random() * timeDigits.length);
-  while (pos2 === pos1) pos2 = Math.floor(Math.random() * timeDigits.length);
+  const hh = timeObj.hour === '24' ? '00' : timeObj.hour;
+  const mm = timeObj.minute;
+  const timeDigits = hh + mm;
 
-  let addValue1 = Math.floor(Math.random() * (VERIFY_ADD_VALUE_MAX - VERIFY_ADD_VALUE_MIN + 1)) + VERIFY_ADD_VALUE_MIN;
-  let addValue2 = Math.floor(Math.random() * (VERIFY_ADD_VALUE_MAX - VERIFY_ADD_VALUE_MIN + 1)) + VERIFY_ADD_VALUE_MIN;
-  while (addValue2 === addValue1) {
-    addValue2 = Math.floor(Math.random() * (VERIFY_ADD_VALUE_MAX - VERIFY_ADD_VALUE_MIN + 1)) + VERIFY_ADD_VALUE_MIN;
+  // 优先选非 0 位，避免乘除退化为 0
+  const nonZeroIdx = [0, 1, 2, 3].filter(i => timeDigits[i] !== '0');
+  const pos = nonZeroIdx.length > 0
+    ? nonZeroIdx[Math.floor(Math.random() * nonZeroIdx.length)]
+    : Math.floor(Math.random() * 4);
+  const d = parseInt(timeDigits[pos], 10);
+  const label = `第 ${pos + 1} 位`;
+
+  // 收集当前数字可用的干净整数四则运算（结果恒为 0..99 整数）
+  const candidates = [];
+
+  // + 加法
+  const addN = Math.floor(Math.random() * 25) + 5; // 5..29
+  candidates.push({ expr: `${label} + ${addN}`, ans: d + addN });
+
+  // - 减法（确保结果非负）
+  const subBase = Math.floor(Math.random() * 15) + 12; // 12..26
+  candidates.push({ expr: `${subBase} - ${label}`, ans: subBase - d });
+  if (d >= 3) {
+    const subN = Math.floor(Math.random() * (d - 1)) + 1;
+    candidates.push({ expr: `${label} - ${subN}`, ans: d - subN });
   }
 
-  const result1 = (parseInt(timeDigits[pos1], 10) + addValue1) % 10;
-  const result2 = (parseInt(timeDigits[pos2], 10) + addValue2) % 10;
-  const answer = `${result1}${result2}`;
+  // × 乘法
+  if (d >= 1) {
+    const mulN = Math.floor(Math.random() * 8) + 2; // 2..9
+    candidates.push({ expr: `${label} × ${mulN}`, ans: d * mulN });
+  }
 
+  // ÷ 整除（仅当存在真整除因子时）
+  const divisors = [2, 3, 4].filter(k => d >= k && d % k === 0);
+  if (divisors.length > 0) {
+    const divN = divisors[Math.floor(Math.random() * divisors.length)];
+    candidates.push({ expr: `${label} ÷ ${divN}`, ans: d / divN });
+  }
+
+  const picked = candidates[Math.floor(Math.random() * candidates.length)];
+  const answer = String(picked.ans);
   const question =
-    `以 UTC+8 时间的 时分（HHMM 四位数字）的\n\n` +
-    `第${pos1 + 1}位数字 + ${addValue1} = ?（超过10取个位）\n` +
-    `第${pos2 + 1}位数字 + ${addValue2} = ?（超过10取个位）\n\n` +
-    `按顺序组成两位数即为答案`;
+    `看本条消息右下角的北京时间（4位数字，如 14:21 → 1421）：\n\n` +
+    `${picked.expr} = ?\n\n` +
+    `请点击下方的正确答案：`;
 
   return { question, answer };
 }
@@ -99,9 +125,9 @@ function detectSpamAd(message) {
 
 async function autoBlockUser(chatId, reason, message) {
   await lan.put('isblocked-' + chatId, 'true');
-  await lan.delete('verified-' + chatId);
-  await lan.delete('verify-' + chatId);
-  await lan.delete('verify-attempts-' + chatId);
+  await lan.delete('verified-v2-' + chatId);
+  await lan.delete('verify-v2-' + chatId);
+  await lan.delete('verify-attempts-v2-' + chatId);
 
   const user = message?.from || {};
   const tag = user.username ? `@${user.username}` : (user.first_name || '未知用户');
@@ -181,6 +207,7 @@ async function onMessage(message) {
     if (/^\/block(?:\s+(\d+))?$/.test(text)) return handleBlock(message);
     if (/^\/unblock(?:\s+(\d+))?$/.test(text)) return handleUnBlock(message);
     if (/^\/checkblock(?:\s+(\d+))?$/.test(text)) return checkBlock(message);
+    if (/^\/reverify(?:\s+(\d+))?$/.test(text)) return handleReverify(message);
 
     if (!message?.reply_to_message?.chat) {
       return sendMessage({
@@ -189,6 +216,7 @@ async function onMessage(message) {
               '/block [UID] - 屏蔽用户\n' +
               '/unblock [UID] - 解除屏蔽\n' +
               '/checkblock [UID] - 检查屏蔽状态\n' +
+              '/reverify [UID] - 强制用户重新答题验证\n' +
               '/addwhite [UID] - 添加到白名单\n' +
               '/removewhite [UID] - 从白名单移除\n' +
               '/checkwhite [UID] - 检查白名单状态\n' +
@@ -270,7 +298,7 @@ async function onCallbackQuery(callbackQuery) {
     if ((await lan.get('isblocked-' + userId)) === 'true') return;
 
     const userAnswer = data.slice('verify_'.length);
-    const correctAnswer = await lan.get('verify-' + userId);
+    const correctAnswer = await lan.get('verify-v2-' + userId);
 
     if (!correctAnswer) {
       return requestTelegram('answerCallbackQuery', makeReqBody({
@@ -281,9 +309,9 @@ async function onCallbackQuery(callbackQuery) {
     }
 
     if (userAnswer === correctAnswer) {
-      await lan.put('verified-' + userId, 'true', { expirationTtl: VERIFIED_TTL });
-      await lan.delete('verify-' + userId);
-      await lan.delete('verify-attempts-' + userId);
+      await lan.put('verified-v2-' + userId, 'true', { expirationTtl: VERIFIED_TTL });
+      await lan.delete('verify-v2-' + userId);
+      await lan.delete('verify-attempts-v2-' + userId);
 
       await requestTelegram('editMessageText', makeReqBody({
         chat_id: userId,
@@ -291,11 +319,11 @@ async function onCallbackQuery(callbackQuery) {
         text: '✅ 验证成功，你现在可以发送消息了！'
       }));
     } else {
-      const attempts = parseInt((await lan.get('verify-attempts-' + userId)) || '0', 10) + 1;
+      const attempts = parseInt((await lan.get('verify-attempts-v2-' + userId)) || '0', 10) + 1;
 
       if (attempts >= MAX_VERIFY_ATTEMPTS) {
-        await lan.delete('verify-' + userId);
-        await lan.delete('verify-attempts-' + userId);
+        await lan.delete('verify-v2-' + userId);
+        await lan.delete('verify-attempts-v2-' + userId);
         await lan.put('isblocked-' + userId, 'true');
         await requestTelegram('editMessageText', makeReqBody({
           chat_id: userId,
@@ -303,7 +331,7 @@ async function onCallbackQuery(callbackQuery) {
           text: '❌ 验证失败次数过多，已屏蔽'
         }));
       } else {
-        await lan.put('verify-attempts-' + userId, attempts.toString(), { expirationTtl: VERIFICATION_TTL });
+        await lan.put('verify-attempts-v2-' + userId, attempts.toString(), { expirationTtl: VERIFICATION_TTL });
         await requestTelegram('answerCallbackQuery', makeReqBody({
           callback_query_id: callbackQuery.id,
           text: `❌ 回答错误 (${attempts}/${MAX_VERIFY_ATTEMPTS})，请仔细计算后再试`,
@@ -354,21 +382,21 @@ async function handleGuestMessage(message) {
       return autoBlockUser(chatId, spamCheck.reason, message);
     }
 
-    // 4. 未验证用户检查
-    const verified = await lan.get('verified-' + chatId);
+    // 4. 未验证用户检查（v2 键名会让所有旧版通过者自动失效重验）
+    const verified = await lan.get('verified-v2-' + chatId);
     if (!verified) {
       if (spamCheck.isForwarded || spamCheck.hasMedia || spamCheck.hasLink) {
         return autoBlockUser(chatId, '未验证直接发送转发/媒体/外链消息', message);
       }
 
-      const expected = await lan.get('verify-' + chatId);
+      const expected = await lan.get('verify-v2-' + chatId);
       if (!expected) {
         const { question, answer } = generateMathProblem();
-        await lan.put('verify-' + chatId, answer, { expirationTtl: VERIFICATION_TTL });
-        await lan.put('verify-attempts-' + chatId, '0', { expirationTtl: VERIFICATION_TTL });
+        await lan.put('verify-v2-' + chatId, answer, { expirationTtl: VERIFICATION_TTL });
+        await lan.put('verify-attempts-v2-' + chatId, '0', { expirationTtl: VERIFICATION_TTL });
 
         const options = generateOptions(parseInt(answer, 10));
-        const formattedOptions = options.map(opt => String(opt).padStart(2, '0'));
+        const formattedOptions = options.map(opt => String(opt));
 
         const keyboard = {
           inline_keyboard: [
@@ -417,10 +445,11 @@ async function handleGuestMessage(message) {
 }
 
 function generateOptions(correctAnswer) {
-  correctAnswer = Math.max(0, Math.min(99, correctAnswer));
   const options = [correctAnswer];
+  const minVal = Math.max(0, correctAnswer - 12);
+  const maxVal = Math.max(minVal + 15, Math.min(99, correctAnswer + 12));
   while (options.length < 6) {
-    const wrongAnswer = Math.floor(Math.random() * 100);
+    const wrongAnswer = Math.floor(Math.random() * (maxVal - minVal + 1)) + minVal;
     if (wrongAnswer !== correctAnswer && !options.includes(wrongAnswer)) {
       options.push(wrongAnswer);
     }
@@ -448,8 +477,18 @@ async function handleBlock(message) {
   if (!guestChatId) return sendMessage({ chat_id: ADMIN_UID, text: '❌ 用法: /block <UID> 或回复转发消息' });
   if (guestChatId === ADMIN_UID) return sendMessage({ chat_id: ADMIN_UID, text: '不能屏蔽自己' });
   await lan.put('isblocked-' + guestChatId, 'true');
-  await lan.delete('verified-' + guestChatId);
+  await lan.delete('verified-v2-' + guestChatId);
   return sendMessage({ chat_id: ADMIN_UID, text: `✅ UID: ${guestChatId} 屏蔽成功` });
+}
+
+async function handleReverify(message) {
+  const guestChatId = await getTargetUserId(message);
+  if (!guestChatId) return sendMessage({ chat_id: ADMIN_UID, text: '❌ 用法: /reverify <UID> 或回复转发消息' });
+  await lan.delete('verified-v2-' + guestChatId);
+  await lan.delete('verify-v2-' + guestChatId);
+  await lan.delete('verify-attempts-v2-' + guestChatId);
+  await lan.delete('isblocked-' + guestChatId);
+  return sendMessage({ chat_id: ADMIN_UID, text: `🔄 已重置 UID: ${guestChatId} 的验证状态，下次发消息将重新答题` });
 }
 
 async function handleUnBlock(message) {
