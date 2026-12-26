@@ -366,7 +366,7 @@ async function onCallbackQuery(callbackQuery) {
         await requestTelegram('editMessageText', makeReqBody({
           chat_id: userId,
           message_id: messageId,
-          text: `❌ 验证失败次数过多，已屏蔽\nUID: ${userId}`
+          text: '❌ 验证失败次数过多，已屏蔽'
         }));
         await sendMessage({
           chat_id: ADMIN_UID,
