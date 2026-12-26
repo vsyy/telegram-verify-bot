@@ -53,52 +53,71 @@ function generateMathProblem() {
 
   const hh = timeObj.hour === '24' ? '00' : timeObj.hour;
   const mm = timeObj.minute;
-  const timeDigits = hh + mm;
+  const digits = (hh + mm).split('').map(ch => parseInt(ch, 10));
 
-  // 优先选非 0 位，避免乘除退化为 0
-  const nonZeroIdx = [0, 1, 2, 3].filter(i => timeDigits[i] !== '0');
-  const pos = nonZeroIdx.length > 0
-    ? nonZeroIdx[Math.floor(Math.random() * nonZeroIdx.length)]
-    : Math.floor(Math.random() * 4);
-  const d = parseInt(timeDigits[pos], 10);
-  const label = `第 ${pos + 1} 位`;
+  // 为某一位生成干净的单步运算（结果保持在 0..9，且确实改变该位数字）
+  function makeOp(pos) {
+    const d = digits[pos];
+    const label = `第 ${pos + 1} 位`;
+    const ops = [];
 
-  // 收集当前数字可用的干净整数四则运算（结果恒为 0..99 整数）
-  const candidates = [];
+    if (d < 9) {
+      const n = Math.floor(Math.random() * (9 - d)) + 1; // d + n <= 9
+      ops.push({ expr: `${label} + ${n}`, result: d + n });
+    }
+    if (d > 0) {
+      const n = Math.floor(Math.random() * d) + 1; // d - n >= 0
+      ops.push({ expr: `${label} - ${n}`, result: d - n });
+    }
+    if (d >= 1 && d <= 4) {
+      const maxMul = Math.floor(9 / d);
+      if (maxMul >= 2) {
+        const mulN = Math.floor(Math.random() * (maxMul - 1)) + 2; // 2..maxMul
+        ops.push({ expr: `${label} × ${mulN}`, result: d * mulN });
+      }
+    }
+    if (d >= 2) {
+      const divisors = [];
+      for (let k = 2; k <= 9; k++) {
+        if (d % k === 0) divisors.push(k);
+      }
+      if (divisors.length > 0) {
+        const divN = divisors[Math.floor(Math.random() * divisors.length)];
+        ops.push({ expr: `${label} ÷ ${divN}`, result: d / divN });
+      }
+    }
 
-  // + 加法
-  const addN = Math.floor(Math.random() * 25) + 5; // 5..29
-  candidates.push({ expr: `${label} + ${addN}`, ans: d + addN });
-
-  // - 减法（确保结果非负）
-  const subBase = Math.floor(Math.random() * 15) + 12; // 12..26
-  candidates.push({ expr: `${subBase} - ${label}`, ans: subBase - d });
-  if (d >= 3) {
-    const subN = Math.floor(Math.random() * (d - 1)) + 1;
-    candidates.push({ expr: `${label} - ${subN}`, ans: d - subN });
+    const picked = ops[Math.floor(Math.random() * ops.length)];
+    return { pos, expr: picked.expr, result: picked.result };
   }
 
-  // × 乘法
-  if (d >= 1) {
-    const mulN = Math.floor(Math.random() * 8) + 2; // 2..9
-    candidates.push({ expr: `${label} × ${mulN}`, ans: d * mulN });
+  // 随机选两个不同位置分别做四则运算，最终拼回 4 位数字
+  const positions = [0, 1, 2, 3];
+  for (let i = positions.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [positions[i], positions[j]] = [positions[j], positions[i]];
   }
+  const opA = makeOp(positions[0]);
+  const opB = makeOp(positions[1]);
+  const shownOps = Math.random() < 0.5 ? [opA, opB] : [opB, opA];
 
-  // ÷ 整除（仅当存在真整除因子时）
-  const divisors = [2, 3, 4].filter(k => d >= k && d % k === 0);
-  if (divisors.length > 0) {
-    const divN = divisors[Math.floor(Math.random() * divisors.length)];
-    candidates.push({ expr: `${label} ÷ ${divN}`, ans: d / divN });
-  }
+  const newDigits = [...digits];
+  newDigits[opA.pos] = opA.result;
+  newDigits[opB.pos] = opB.result;
+  const answer = newDigits.join('');
 
-  const picked = candidates[Math.floor(Math.random() * candidates.length)];
-  const answer = String(picked.ans);
   const question =
-    `看本条消息右下角的北京时间（4位数字，如 14:21 → 1421）：\n\n` +
-    `${picked.expr} = ?\n\n` +
-    `请点击下方的正确答案：`;
+    `看本条消息右下角的北京时间（4 位数字，如 14:21 → 1421）：\n\n` +
+    `${shownOps[0].expr}\n` +
+    `${shownOps[1].expr}\n\n` +
+    `（“第 X 位”从左往右数；把计算结果替换回对应位置，其余两位保持不变）\n` +
+    `最终得到的 4 位数字是？`;
 
-  return { question, answer };
+  return {
+    question,
+    answer,
+    options: generateOptions(answer, digits, opA, opB)
+  };
 }
 
 /**
@@ -391,12 +410,11 @@ async function handleGuestMessage(message) {
 
       const expected = await lan.get('verify-v2-' + chatId);
       if (!expected) {
-        const { question, answer } = generateMathProblem();
+        const { question, answer, options } = generateMathProblem();
         await lan.put('verify-v2-' + chatId, answer, { expirationTtl: VERIFICATION_TTL });
         await lan.put('verify-attempts-v2-' + chatId, '0', { expirationTtl: VERIFICATION_TTL });
 
-        const options = generateOptions(parseInt(answer, 10));
-        const formattedOptions = options.map(opt => String(opt));
+        const formattedOptions = options.map(opt => String(opt).padStart(4, '0'));
 
         const keyboard = {
           inline_keyboard: [
@@ -444,17 +462,55 @@ async function handleGuestMessage(message) {
   }
 }
 
-function generateOptions(correctAnswer) {
-  const options = [correctAnswer];
-  const minVal = Math.max(0, correctAnswer - 12);
-  const maxVal = Math.max(minVal + 15, Math.min(99, correctAnswer + 12));
-  while (options.length < 6) {
-    const wrongAnswer = Math.floor(Math.random() * (maxVal - minVal + 1)) + minVal;
-    if (wrongAnswer !== correctAnswer && !options.includes(wrongAnswer)) {
-      options.push(wrongAnswer);
-    }
+function generateOptions(correctAnswer, digits, opA, opB) {
+  const options = new Set([correctAnswer]);
+  const toCode = arr => arr.join('');
+
+  const original = toCode(digits);
+  if (original !== correctAnswer) options.add(original);
+
+  // 常见错误：只做了其中一个运算
+  for (const op of [opA, opB]) {
+    if (options.size >= 6) break;
+    const tmp = [...digits];
+    tmp[op.pos] = op.result;
+    const code = toCode(tmp);
+    if (code !== correctAnswer) options.add(code);
   }
-  return options.sort(() => Math.random() - 0.5);
+
+  // 常见错误：两个结果放反位置
+  if (options.size < 6) {
+    const swapped = [...digits];
+    swapped[opA.pos] = opB.result;
+    swapped[opB.pos] = opA.result;
+    const code = toCode(swapped);
+    if (code !== correctAnswer) options.add(code);
+  }
+
+  // 常见错误：某一位算错 ±1
+  let guard = 0;
+  while (options.size < 6 && guard++ < 100) {
+    const arr = correctAnswer.split('');
+    const idx = Math.floor(Math.random() * 4);
+    const old = parseInt(arr[idx], 10);
+    const delta = Math.random() < 0.5 ? -1 : 1;
+    const next = old + delta;
+    if (next < 0 || next > 9) continue;
+    arr[idx] = String(next);
+    options.add(arr.join(''));
+  }
+
+  // 兜底随机 4 位数字
+  while (options.size < 6) {
+    options.add(String(Math.floor(Math.random() * 10000)).padStart(4, '0'));
+  }
+
+  const arr = [...options];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
 }
 
 async function handleNotify(message, chatId) {
