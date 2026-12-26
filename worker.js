@@ -21,9 +21,77 @@ const VERIFY_ADD_VALUE_MAX = 9;
 
 // 高危广告关键词（命中即自动拉黑，可按需增删）
 const SPAM_KEYWORDS = [
-  '退订广告', '购买广告', '百万usdt', '拉新活动', '流量价格',
-  '月活用户的选择', '内部5折', '优惠券', '代发广告', '棋牌', '博彩', '跑分', '代收代付'
+  '退订广告', '回t退订', '购买广告', '代发广告', '广告位', '推广引流',
+  '百万usdt', 'usdt', '拉新活动', '拉新', '流量价格', '流量渠道',
+  '月活用户的选择', '内部5折', '优惠券', '棋牌', '博彩', '跑分', '代收代付',
+  '刷单', '返佣', '日赚', '兼职日结', '色情', '约炮', '裸聊', '外挂', '私服',
+  '加粉', '精准粉', '接码', '跑量'
 ];
+
+// 机器人菜单指令（普通用户 / 管理员分别注册）
+const GUEST_COMMANDS = [
+  { command: 'start', description: '开始使用 / 查看说明' },
+  { command: 'help', description: '查看使用说明' },
+  { command: 'about', description: '关于本机器人' }
+];
+
+const ADMIN_COMMANDS = [
+  { command: 'start', description: '开始使用' },
+  { command: 'help', description: '查看管理员功能与全部指令说明' },
+  { command: 'about', description: '关于本机器人' },
+  { command: 'block', description: '屏蔽用户：/block <UID> 或回复转发消息' },
+  { command: 'unblock', description: '解除屏蔽：/unblock <UID>（不带 UID 列出全部）' },
+  { command: 'checkblock', description: '检查屏蔽状态：/checkblock <UID>' },
+  { command: 'listblock', description: '列出被屏蔽用户（名字/原因/时间）' },
+  { command: 'listverified', description: '列出已验证用户' },
+  { command: 'reverify', description: '强制重新答题：/reverify <UID>' },
+  { command: 'addwhite', description: '加入白名单（免验证）：/addwhite <UID>' },
+  { command: 'removewhite', description: '移出白名单：/removewhite <UID>' },
+  { command: 'checkwhite', description: '检查白名单状态：/checkwhite <UID>' },
+  { command: 'listwhite', description: '列出所有白名单用户' }
+];
+
+const ADMIN_HELP_TEXT = [
+  '📖 管理员功能与指令说明',
+  '',
+  '• 直接回复转发来的消息：把内容回复给对方',
+  '• /block [UID] — 屏蔽用户（也可回复对方转发消息发送）',
+  '• /unblock [UID] — 解除屏蔽（不带 UID 时列出被屏蔽用户）',
+  '• /checkblock [UID] — 检查指定用户是否被屏蔽',
+  '• /listblock — 列出被屏蔽用户（含名字/用户名、原因、拉黑时间）',
+  '• /listverified — 列出已验证用户',
+  '• /reverify [UID] — 强制用户重新答题验证（同时解除屏蔽）',
+  '• /addwhite [UID] — 加入白名单（免验证直接转发）',
+  '• /removewhite [UID] — 移出白名单',
+  '• /checkwhite [UID] — 检查白名单状态',
+  '• /listwhite — 列出所有白名单用户',
+  '• /help — 查看本说明',
+  '• /about — 关于本机器人',
+  '',
+  '自动防护：广告词、未验证发媒体/外链、任何转发消息、答题错满 2 次都会自动屏蔽并通知你。'
+].join('\n');
+
+const GUEST_HELP_TEXT = [
+  '📖 使用说明',
+  '',
+  '1. 首次发消息时，机器人会出一道北京时间数字计算题（6 选 1，最多 2 次机会）。',
+  '2. 答对后即可发送消息，消息会转发给管理员；验证有效期内无需重复答题。',
+  '3. 未验证前发送图片、视频、文件、外链或转发消息，会被直接屏蔽。',
+  '4. 发送广告或命中广告词的消息会被自动屏蔽，不再转发。',
+  '5. 被屏蔽后将无法继续发送消息。',
+  '',
+  '直接发送任意消息即可开始验证。'
+].join('\n');
+
+const GUEST_ABOUT_TEXT = [
+  'ℹ️ 关于本机器人',
+  '',
+  '这是一个私聊验证转发机器人：通过简单算术验证过滤机器人和广告账号，验证通过后，你的消息会转发给管理员。',
+  '',
+  '发送 /help 查看使用说明。'
+].join('\n');
+
+const ADMIN_ABOUT_TEXT = 'ℹ️ 关于本机器人\n\n私聊验证与防广告转发机器人。\n发送 /help 查看全部管理员指令说明。';
 
 function initConfig(env) {
   TOKEN = env.BOT_TOKEN;
@@ -125,21 +193,59 @@ function generateMathProblem() {
  */
 function detectSpamAd(message) {
   const isForwarded = Boolean(
-    message.forward_origin || message.forward_from || message.forward_from_chat || message.forward_date
+    message.forward_origin || message.forward_from || message.forward_from_chat ||
+    message.forward_date || message.forward_sender_name
   );
+  const forwardFromChannel = message.forward_origin?.type === 'channel' ||
+    message.forward_origin?.type === 'chat' ||
+    Boolean(message.forward_from_chat);
   const content = `${message.text || ''}\n${message.caption || ''}`.toLowerCase();
+  const compact = content.replace(/[\s\u200b-\u200f\u2060\ufeff]+/g, '');
   const entities = [...(message.entities || []), ...(message.caption_entities || [])];
-  const hasLink = entities.some(e => e.type === 'url' || e.type === 'text_link') || /https?:\/\/|t\.me\//i.test(content);
-  const hasMedia = Boolean(message.photo || message.video || message.animation || message.document);
+  const hasLink = entities.some(e => e.type === 'url' || e.type === 'text_link') ||
+    /(?:https?:\/\/|tg:\/\/|t\.me\/|www\.|[a-z0-9-]+\.(?:com|cn|net|org|io|cc|xyz|top|vip|me|tv|info|biz|site|online|shop|club|app|link|ru|su)(?![a-z0-9-]))/i.test(content);
+  const hasMedia = Boolean(
+    message.photo || message.video || message.animation || message.document ||
+    message.sticker || message.voice || message.audio || message.video_note ||
+    message.poll || message.location || message.contact
+  );
 
-  const matchedKeyword = SPAM_KEYWORDS.find(kw => content.includes(kw.toLowerCase()));
+  const matchedKeyword = SPAM_KEYWORDS.find(kw => {
+    const k = kw.toLowerCase();
+    return content.includes(k) || compact.includes(k);
+  });
   if (matchedKeyword) {
     return { isSpam: true, reason: `命中广告词「${matchedKeyword}」` };
+  }
+  if (forwardFromChannel) {
+    return { isSpam: true, reason: '转发频道/群组消息' };
   }
   if (isForwarded && (hasLink || hasMedia)) {
     return { isSpam: true, reason: '转发消息含外链或媒体广告' };
   }
   return { isSpam: false, isForwarded, hasMedia, hasLink };
+}
+
+function getSafeBlockReason(reason) {
+  if (!reason) return '';
+  if (reason.includes('广告') || reason.includes('转发') || reason.includes('渠道')) {
+    return '消息包含广告/违规内容或发送了转发消息';
+  }
+  if (reason.includes('未验证')) return '未通过验证前发送了受限消息';
+  if (reason.includes('诈骗') || reason.includes('fraud')) return '触发安全风控';
+  return '触发自动防护规则';
+}
+
+async function notifyBlockedUser(chatId, reasonText) {
+  try {
+    const text = reasonText
+      ? `🚫 你已被屏蔽，无法继续发送消息。\n原因：${reasonText}`
+      : '🚫 你已被屏蔽，无法继续发送消息。';
+    await sendMessage({ chat_id: chatId, text });
+    await lan.put('blocknotice-' + chatId, '1', { expirationTtl: 86400 });
+  } catch (err) {
+    console.error('通知被屏蔽用户失败:', err);
+  }
 }
 
 async function autoBlockUser(chatId, reason, message) {
@@ -151,10 +257,18 @@ async function autoBlockUser(chatId, reason, message) {
   const user = message?.from || {};
   const tag = user.username ? `@${user.username}` : (user.first_name || '未知用户');
   await lan.put('blockinfo-' + chatId, JSON.stringify({ tag, reason, at: Date.now() }));
-  return sendMessage({
-    chat_id: ADMIN_UID,
-    text: `🚫 已自动拦截并拉黑广告号\nUID: ${chatId} (${tag})\n原因: ${reason}\n如需解封可发送: /unblock ${chatId}`
-  });
+
+  // 通知被屏蔽用户（不暴露 UID）
+  await notifyBlockedUser(chatId, getSafeBlockReason(reason));
+
+  try {
+    await sendMessage({
+      chat_id: ADMIN_UID,
+      text: `🚫 已自动拦截并拉黑广告号\nUID: ${chatId} (${tag})\n原因: ${reason}\n如需解封可发送: /unblock ${chatId}`
+    });
+  } catch (err) {
+    console.error('通知管理员拉黑失败:', err);
+  }
 }
 
 function formatBlockTime(ms) {
@@ -215,6 +329,7 @@ export default {
 
     if (url.pathname === WEBHOOK) return handleWebhook(request);
     if (url.pathname === '/registerWebhook') return registerWebhook(request, url, WEBHOOK, SECRET);
+    if (url.pathname === '/registerCommands') return handleRegisterCommands();
     if (url.pathname === '/unRegisterWebhook') return unRegisterWebhook(request);
     return new Response('No handler for this request', { status: 404 });
   }
@@ -249,18 +364,47 @@ async function listKvKeys(prefix) {
   return names;
 }
 
+function normalizeCommandText(raw) {
+  return (raw || '').trim().replace(/^\/([a-zA-Z0-9_]+)@\w+/, '/$1');
+}
+
 async function onMessage(message) {
-  const text = message.text || '';
+  const chatId = message.chat.id.toString();
+  const isAdmin = chatId === String(ADMIN_UID);
+  const text = normalizeCommandText(message.text || '');
+
+  // 被屏蔽的普通用户发命令时提示已屏蔽（不暴露 UID）
+  if (!isAdmin && /^\/(?:start|help|about)$/.test(text)) {
+    if ((await lan.get('isblocked-' + chatId)) === 'true') {
+      return notifyBlockedUser(chatId, '');
+    }
+  }
 
   if (text === '/start') {
     return sendMessage({
       chat_id: message.chat.id,
-      text: '你好，这是我的聊天机器人，请通过验证后和我聊天，聊天消息会转发给我。\n\nBot Created Via @bella_wechat_bot'
+      text: isAdmin
+        ? '你好，管理员。\n\n直接回复转发过来的消息即可回复对方；发送 /help 查看全部指令说明。'
+        : '你好，这是私聊验证转发机器人。\n\n直接发送你想说的话，机器人会弹出算术验证题；答对后消息会转发给管理员。\n\n发送 /help 查看使用说明，/about 查看机器人简介。\n\nBot Created Via @bella_wechat_bot'
+    });
+  }
+
+  if (text === '/help') {
+    return sendMessage({
+      chat_id: message.chat.id,
+      text: isAdmin ? ADMIN_HELP_TEXT : GUEST_HELP_TEXT
+    });
+  }
+
+  if (text === '/about') {
+    return sendMessage({
+      chat_id: message.chat.id,
+      text: isAdmin ? ADMIN_ABOUT_TEXT : GUEST_ABOUT_TEXT
     });
   }
 
   // 管理员命令
-  if (message.chat.id.toString() === ADMIN_UID) {
+  if (isAdmin) {
     if (/^\/addwhite(?:\s+(\d+))?$/.test(text)) return handleAddWhitelist(message);
     if (/^\/removewhite(?:\s+(\d+))?$/.test(text)) return handleRemoveWhitelist(message);
     if (/^\/checkwhite(?:\s+(\d+))?$/.test(text)) return handleCheckWhitelist(message);
@@ -275,17 +419,7 @@ async function onMessage(message) {
     if (!message?.reply_to_message?.chat) {
       return sendMessage({
         chat_id: ADMIN_UID,
-        text: '使用方法：回复转发的消息即可直接回复对方，或使用指令:\n' +
-              '/block [UID] - 屏蔽用户\n' +
-              '/unblock [UID] - 解除屏蔽\n' +
-              '/checkblock [UID] - 检查屏蔽状态\n' +
-              '/listblock - 列出被屏蔽用户\n' +
-              '/listverified - 列出已验证用户\n' +
-              '/reverify [UID] - 强制用户重新答题验证\n' +
-              '/addwhite [UID] - 添加到白名单\n' +
-              '/removewhite [UID] - 从白名单移除\n' +
-              '/checkwhite [UID] - 检查白名单状态\n' +
-              '/listwhite - 列出所有白名单用户'
+        text: ADMIN_HELP_TEXT
       });
     }
 
@@ -302,7 +436,7 @@ async function onMessage(message) {
 }
 
 async function getTargetUserId(message) {
-  const match = (message.text || '').match(/\/\w+\s+(\d+)/);
+  const match = normalizeCommandText(message.text || '').match(/\/\w+\s+(\d+)/);
   if (match) return match[1];
   if (message.reply_to_message) {
     return await lan.get('msg-map-' + message.reply_to_message.message_id);
@@ -360,7 +494,13 @@ async function onCallbackQuery(callbackQuery) {
 
     if (!data.startsWith('verify_')) return;
 
-    if ((await lan.get('isblocked-' + userId)) === 'true') return;
+    if ((await lan.get('isblocked-' + userId)) === 'true') {
+      return requestTelegram('answerCallbackQuery', makeReqBody({
+        callback_query_id: callbackQuery.id,
+        text: '🚫 你已被屏蔽，无法继续验证或发送消息',
+        show_alert: true
+      }));
+    }
 
     const userAnswer = data.slice('verify_'.length);
     const correctAnswer = await lan.get('verify-v2-' + userId);
@@ -393,10 +533,11 @@ async function onCallbackQuery(callbackQuery) {
         const user = callbackQuery.from || {};
         const tag = user.username ? `@${user.username}` : (user.first_name || '未知用户');
         await lan.put('blockinfo-' + userId, JSON.stringify({ tag, reason: '验证失败次数过多', at: Date.now() }));
+        await lan.put('blocknotice-' + userId, '1', { expirationTtl: 86400 });
         await requestTelegram('editMessageText', makeReqBody({
           chat_id: userId,
           message_id: messageId,
-          text: '❌ 验证失败次数过多，已屏蔽'
+          text: '❌ 验证失败次数过多，已屏蔽，无法继续发送消息'
         }));
         await sendMessage({
           chat_id: ADMIN_UID,
@@ -452,6 +593,9 @@ async function handleGuestMessage(message) {
           await lan.put('blockinfo-' + chatId, JSON.stringify({ tag, reason: '被屏蔽后再次发言', at: 0, backfilledAt: Date.now() }));
         }
       }
+      if (!(await lan.get('blocknotice-' + chatId))) {
+        await notifyBlockedUser(chatId, '');
+      }
       return;
     }
 
@@ -506,7 +650,12 @@ async function handleGuestMessage(message) {
       return autoBlockUser(chatId, '命中 fraud.db 诈骗黑名单', message);
     }
 
-    // 6. 已验证且非广告 → 转发给管理员
+    // 6. 已验证用户也禁止转发消息，防止通过转发广告绕过关键词检测
+    if (spamCheck.isForwarded) {
+      return autoBlockUser(chatId, '转发消息（防转发广告策略）', message);
+    }
+
+    // 7. 已验证且非广告 → 转发给管理员
     const forwardReq = await forwardMessage({
       chat_id: ADMIN_UID,
       from_chat_id: message.chat.id,
@@ -591,12 +740,13 @@ async function handleNotify(message, chatId) {
 async function handleBlock(message) {
   const guestChatId = await getTargetUserId(message);
   if (!guestChatId) return sendMessage({ chat_id: ADMIN_UID, text: '❌ 用法: /block <UID> 或回复转发消息' });
-  if (guestChatId === ADMIN_UID) return sendMessage({ chat_id: ADMIN_UID, text: '不能屏蔽自己' });
+  if (guestChatId === String(ADMIN_UID)) return sendMessage({ chat_id: ADMIN_UID, text: '不能屏蔽自己' });
   await lan.put('isblocked-' + guestChatId, 'true');
   await lan.delete('verified-v2-' + guestChatId);
   const user = message.reply_to_message?.from || {};
   const tag = user.username ? `@${user.username}` : (user.first_name || (await getTelegramUserTag(guestChatId)) || '未知用户');
   await lan.put('blockinfo-' + guestChatId, JSON.stringify({ tag, reason: '管理员手动屏蔽', at: Date.now() }));
+  await notifyBlockedUser(guestChatId, '管理员已将你屏蔽');
   return sendMessage({ chat_id: ADMIN_UID, text: `✅ UID: ${guestChatId} 屏蔽成功` });
 }
 
@@ -609,6 +759,7 @@ async function handleReverify(message) {
   await lan.delete('verify-attempts-v2-' + guestChatId);
   await lan.delete('isblocked-' + guestChatId);
   await lan.delete('blockinfo-' + guestChatId);
+  await lan.delete('blocknotice-' + guestChatId);
   return sendMessage({ chat_id: ADMIN_UID, text: `🔄 已重置 UID: ${guestChatId} 的验证状态，下次发消息将重新答题` });
 }
 
@@ -617,6 +768,7 @@ async function handleUnBlock(message) {
   if (!guestChatId) return handleListBlocked(message);
   await lan.delete('isblocked-' + guestChatId);
   await lan.delete('blockinfo-' + guestChatId);
+  await lan.delete('blocknotice-' + guestChatId);
   return sendMessage({ chat_id: ADMIN_UID, text: `✅ UID: ${guestChatId} 解除屏蔽成功` });
 }
 
@@ -688,11 +840,46 @@ async function isFraud(id) {
   }
 }
 
+async function registerBotCommands() {
+  try {
+    const adminChatId = /^-?\d+$/.test(String(ADMIN_UID)) ? Number(ADMIN_UID) : String(ADMIN_UID);
+    const defaultRes = await requestTelegram('setMyCommands', makeReqBody({
+      commands: GUEST_COMMANDS,
+      scope: { type: 'default' }
+    }));
+    const adminRes = await requestTelegram('setMyCommands', makeReqBody({
+      commands: ADMIN_COMMANDS,
+      scope: { type: 'chat', chat_id: adminChatId }
+    }));
+    // 同步机器人简介（个人资料/菜单里的 About 说明）
+    await requestTelegram('setMyShortDescription', makeReqBody({
+      short_description: '私聊验证与防广告转发机器人：答对验证题后消息转发给管理员。'
+    }));
+    await requestTelegram('setMyDescription', makeReqBody({
+      description: '这是一个私聊验证转发机器人：陌生人先答对算术验证题，消息才会转发给管理员；广告/转发/违规消息会自动屏蔽。'
+    }));
+    return { ok: Boolean(defaultRes?.ok && adminRes?.ok), defaultRes, adminRes };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+async function handleRegisterCommands() {
+  try {
+    const cmd = await registerBotCommands();
+    return new Response(cmd.ok ? 'Ok' : JSON.stringify(cmd, null, 2), { status: cmd.ok ? 200 : 500 });
+  } catch (err) {
+    return new Response(JSON.stringify({ error: err.message }, null, 2), { status: 500 });
+  }
+}
+
 async function registerWebhook(event, requestUrl, suffix, secret) {
   try {
     const webhookUrl = `${requestUrl.protocol}//${requestUrl.hostname}${suffix}`;
     const r = await fetch(apiUrl('setWebhook', { url: webhookUrl, secret_token: secret })).then(r => r.json());
-    return new Response('ok' in r && r.ok ? 'Ok' : JSON.stringify(r, null, 2));
+    const cmd = await registerBotCommands();
+    if ('ok' in r && r.ok && cmd.ok) return new Response('Ok');
+    return new Response(JSON.stringify({ webhook: r, commands: cmd }, null, 2));
   } catch (err) {
     return new Response(JSON.stringify({ error: err.message }, null, 2), { status: 500 });
   }
